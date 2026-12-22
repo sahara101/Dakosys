@@ -94,7 +94,7 @@ def save_config(config: dict) -> None:
     """Atomically write config.yaml (0600), keeping the previous file as .bak."""
     os.makedirs(os.path.dirname(CONFIG_FILE) or ".", exist_ok=True)
     tmp_path = CONFIG_FILE + ".tmp"
-    with open_private(tmp_path) as f:
+    with open_private(tmp_path, owner_of=CONFIG_FILE) as f:
         yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
     if os.path.exists(CONFIG_FILE):
         shutil.copy2(CONFIG_FILE, CONFIG_FILE + ".bak")
@@ -400,7 +400,7 @@ def update_config(payload: ConfigPayload):
         tmp_path = CONFIG_FILE + ".tmp"
         bak_path = CONFIG_FILE + ".bak"
 
-        with open_private(tmp_path) as f:
+        with open_private(tmp_path, owner_of=CONFIG_FILE) as f:
             yaml.dump(parsed, f, default_flow_style=False, allow_unicode=True)
 
         if os.path.exists(CONFIG_FILE):
@@ -1060,7 +1060,7 @@ def _write_scheduled_anime(scheduled: List[str]) -> None:
     os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
     tmp = CONFIG_FILE + ".tmp"
     bak = CONFIG_FILE + ".bak"
-    with open_private(tmp) as f:
+    with open_private(tmp, owner_of=CONFIG_FILE) as f:
         yaml.dump(config_to_save, f, default_flow_style=False, allow_unicode=True)
     if os.path.exists(CONFIG_FILE):
         shutil.copy2(CONFIG_FILE, bak)
@@ -1546,7 +1546,7 @@ def run_setup_api(payload: SetupPayload):
 
         os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
         tmp_path = CONFIG_FILE + ".tmp"
-        with open_private(tmp_path) as f:
+        with open_private(tmp_path, owner_of=CONFIG_FILE) as f:
             yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
         os.replace(tmp_path, CONFIG_FILE)
 

@@ -116,7 +116,7 @@ Sessions are stored server-side in `data/.sessions.json`. The browser cookie hol
 
 ### Hardening
 
-Every response tells browsers not to display the dashboard inside a frame on another site (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), which blocks clickjacking. As a result, the dashboard cannot be embedded in an iframe, for example in a homepage dashboard. `config.yaml` and `data/trakt_token.json` are written with `0600` permissions, so only the owner (root inside the container) can read them. To tighten files saved before this release, run `chmod 600 config/config.yaml* data/trakt_token.json` on the host.
+Every response tells browsers not to display the dashboard inside a frame on another site (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), which blocks clickjacking. As a result, the dashboard cannot be embedded in an iframe, for example in a homepage dashboard. `config.yaml` and `data/trakt_token.json` are written with `0600` permissions, so only their owner can read them. DAKOSYS keeps each file's existing owner when it rewrites it, and gives new files the owner of their folder, so if your user owns `config/` you can still edit `config.yaml` on the host. To tighten files saved before this release, run `chmod 600 config/config.yaml* data/trakt_token.json` on the host.
 
 ### Scripts and CSRF protection
 

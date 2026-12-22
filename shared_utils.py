@@ -140,8 +140,17 @@ class DockerLogFormatter(logging.Formatter):
         return formatted_msg
 
 
-def open_private(path, mode="w"):
-    """Open a file for writing with owner-only (0600) permissions."""
+def open_private(path, mode="w", owner_of=None):
+    """Open a file for writing as 0600, owned like owner_of, else the existing file, else its folder."""
+    reference = owner_of or path
+    if not os.path.exists(reference):
+        reference = os.path.dirname(os.path.abspath(reference))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.fchmod(fd, 0o600)
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        try:
+            st = os.stat(reference)
+            os.fchown(fd, st.st_uid, st.st_gid)
+        except OSError:
+            pass
     return os.fdopen(fd, mode)
