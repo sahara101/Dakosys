@@ -5,19 +5,23 @@ Serves the static Next.js frontend and provides API endpoints.
 """
 
 import os
+import re
 import json
 import copy
 import shutil
 import threading
 import traceback
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Any
 
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+import web_auth
+from shared_utils import open_private
 
 IN_DOCKER = os.environ.get("RUNNING_IN_DOCKER") == "true"
 
@@ -62,6 +66,8 @@ SECRETS_PATHS = [
     ["trakt", "access_token"],
     ["trakt", "refresh_token"],
     ["notifications", "discord", "webhook_url"],
+    ["web_ui", "auth", "local", "password_hash"],
+    ["web_ui", "auth", "oidc", "client_secret"],
 ]
 MASKED = "***MASKED***"
 
@@ -71,7 +77,7 @@ run_status: Dict[str, bool] = {
     "size_overlay": False,
 }
 
-app = FastAPI(title="DAKOSYS Dashboard API", docs_url="/api/docs", redoc_url=None)
+app = FastAPI(title="DAKOSYS Dashboard API", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
 
 def load_config() -> Optional[dict]:
     """Load configuration from YAML file, return None on failure."""
@@ -82,6 +88,37 @@ def load_config() -> Optional[dict]:
             return yaml.safe_load(f)
     except Exception:
         return None
+
+
+def save_config(config: dict) -> None:
+    """Atomically write config.yaml (0600), keeping the previous file as .bak."""
+    os.makedirs(os.path.dirname(CONFIG_FILE) or ".", exist_ok=True)
+    tmp_path = CONFIG_FILE + ".tmp"
+    with open_private(tmp_path) as f:
+        yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
+    if os.path.exists(CONFIG_FILE):
+        shutil.copy2(CONFIG_FILE, CONFIG_FILE + ".bak")
+    os.replace(tmp_path, CONFIG_FILE)
+
+
+web_auth.install(app, load_config(), DATA_DIR)
+
+
+SECURITY_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    """Forbid framing and MIME sniffing on every response."""
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 
 
 def mask_secrets(config: dict) -> dict:
@@ -363,7 +400,7 @@ def update_config(payload: ConfigPayload):
         tmp_path = CONFIG_FILE + ".tmp"
         bak_path = CONFIG_FILE + ".bak"
 
-        with open(tmp_path, "w") as f:
+        with open_private(tmp_path) as f:
             yaml.dump(parsed, f, default_flow_style=False, allow_unicode=True)
 
         if os.path.exists(CONFIG_FILE):
@@ -453,13 +490,7 @@ def set_service_enabled(service: str, payload: ServiceEnabledPayload):
         raise HTTPException(status_code=500, detail="Config file not found")
     config.setdefault("services", {}).setdefault(service, {})["enabled"] = payload.enabled
     try:
-        os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
-        tmp_path = CONFIG_FILE + ".tmp"
-        with open(tmp_path, "w") as f:
-            yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
-        if os.path.exists(CONFIG_FILE):
-            shutil.copy2(CONFIG_FILE, CONFIG_FILE + ".bak")
-        os.replace(tmp_path, CONFIG_FILE)
+        save_config(config)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return {"success": True, "service": service, "enabled": payload.enabled}
@@ -1029,7 +1060,7 @@ def _write_scheduled_anime(scheduled: List[str]) -> None:
     os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
     tmp = CONFIG_FILE + ".tmp"
     bak = CONFIG_FILE + ".bak"
-    with open(tmp, "w") as f:
+    with open_private(tmp) as f:
         yaml.dump(config_to_save, f, default_flow_style=False, allow_unicode=True)
     if os.path.exists(CONFIG_FILE):
         shutil.copy2(CONFIG_FILE, bak)
@@ -1350,6 +1381,11 @@ def get_plex_libraries_for_setup(payload: PlexConnectionPayload):
         return {"libraries": [], "error": str(e)}
 
 
+class DashboardAuthPayload(BaseModel):
+    username: str
+    password: str
+
+
 class SetupPayload(BaseModel):
     timezone: str
     date_format: str  # "DD/MM" or "MM/DD"
@@ -1363,6 +1399,7 @@ class SetupPayload(BaseModel):
     list_privacy: str  # "private" or "public"
     tmdb_api_key: str = ""
     tvdb_api_key: str = ""
+    dashboard_auth: Optional[DashboardAuthPayload] = None
 
 @app.post("/api/setup")
 def run_setup_api(payload: SetupPayload):
@@ -1494,13 +1531,29 @@ def run_setup_api(payload: SetupPayload):
         if payload.notifications.get("enabled") and payload.notifications.get("discord_webhook"):
             config["notifications"]["discord"] = {"webhook_url": payload.notifications["discord_webhook"]}
 
+        existing_web_ui = (load_config() or {}).get("web_ui")
+        if isinstance(existing_web_ui, dict):
+            config["web_ui"] = existing_web_ui
+        if payload.dashboard_auth:
+            try:
+                local = web_auth.local_login_block(payload.dashboard_auth.username, payload.dashboard_auth.password)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            web_ui = config.setdefault("web_ui", {})
+            if not isinstance(web_ui.get("auth"), dict):
+                web_ui["auth"] = {}
+            web_ui["auth"]["local"] = local
+
         os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
         tmp_path = CONFIG_FILE + ".tmp"
-        with open(tmp_path, "w") as f:
+        with open_private(tmp_path) as f:
             yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
         os.replace(tmp_path, CONFIG_FILE)
 
-        return {"success": True}
+        auth = web_auth.apply_config(config)
+        return {"success": True, "auth_enabled": auth.enabled}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1560,16 +1613,273 @@ def update_trakt_credentials(payload: TraktCredentialsPayload):
     config["trakt"]["username"] = payload.username
     config["trakt"].setdefault("redirect_uri", "urn:ietf:wg:oauth:2.0:oob")
     try:
-        os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
-        tmp_path = CONFIG_FILE + ".tmp"
-        with open(tmp_path, "w") as f:
-            yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
-        if os.path.exists(CONFIG_FILE):
-            shutil.copy2(CONFIG_FILE, CONFIG_FILE + ".bak")
-        os.replace(tmp_path, CONFIG_FILE)
+        save_config(config)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return {"success": True}
+
+
+SCHEDULE_SERVICES = {"anime_episode_type": True, "tv_status_tracker": False, "size_overlay": False}
+SCHEDULE_KEYS = ("times", "minute", "days", "time", "dates", "expression")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+HTTP_URL_RE = re.compile(r"^https?://[^\s/]+", re.IGNORECASE)
+
+
+def _node(config: Optional[dict], *keys: str) -> dict:
+    """Walk nested config mappings, returning {} when any level is missing."""
+    node: Any = config or {}
+    for key in keys:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) else {}
+
+
+def _section(config: dict, *keys: str) -> dict:
+    """Return a nested mapping for writing, replacing missing or non-mapping levels."""
+    node = config
+    for key in keys:
+        if not isinstance(node.get(key), dict):
+            node[key] = {}
+        node = node[key]
+    return node
+
+
+def _require_config() -> dict:
+    """Load config.yaml or fail with 500."""
+    config = load_config()
+    if not isinstance(config, dict):
+        raise HTTPException(status_code=500, detail="Config file not found")
+    return config
+
+
+def _persist(config: dict) -> None:
+    """Save config, mapping failures to 500."""
+    try:
+        save_config(config)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/settings")
+def get_settings():
+    """Structured view of the settings editable from the Settings page."""
+    config = load_config() or {}
+    schedules = {}
+    for svc, default_enabled in SCHEDULE_SERVICES.items():
+        sched = _node(config, "scheduler", svc)
+        enabled = bool(_node(config, "services", svc).get("enabled", default_enabled))
+        schedules[svc] = {
+            "enabled": enabled,
+            "schedule": {k: sched[k] for k in ("type",) + SCHEDULE_KEYS if k in sched},
+            "next_run": compute_next_run(sched) if enabled else None,
+        }
+    notifications = _node(config, "notifications")
+    plex = _node(config, "plex")
+    auth = web_auth.current_settings()
+    return {
+        "schedules": schedules,
+        "notifications": {
+            "enabled": notifications.get("enabled") is True,
+            "webhook_set": bool(_node(notifications, "discord").get("webhook_url")),
+        },
+        "plex": {"url": str(plex.get("url") or ""), "token_set": bool(plex.get("token"))},
+        "auth": {
+            "enabled": auth.enabled,
+            "local_enabled": auth.local_enabled,
+            "local_username": auth.local_username if auth.local_enabled else "",
+            "oidc_enabled": auth.oidc_enabled,
+            "oidc_name": auth.oidc_name if auth.oidc_enabled else "",
+        },
+    }
+
+
+class SchedulePayload(BaseModel):
+    type: str
+    times: Optional[List[str]] = None
+    minute: Optional[int] = None
+    days: Optional[List[str]] = None
+    time: Optional[str] = None
+    dates: Optional[List[int]] = None
+    expression: Optional[str] = Field(None, max_length=128)
+
+
+def _schedule_block(payload: SchedulePayload) -> dict:
+    """Validate a schedule payload into a scheduler config block."""
+    kind = payload.type.lower()
+
+    def check_time(value: Optional[str]) -> str:
+        if not value or not TIME_RE.match(value):
+            raise HTTPException(status_code=400, detail=f"Invalid time {value!r}; use HH:MM (24-hour)")
+        return value
+
+    if kind == "daily":
+        times = sorted({check_time(t) for t in payload.times or []})
+        if not times:
+            raise HTTPException(status_code=400, detail="Add at least one run time")
+        return {"type": "daily", "times": times}
+    if kind == "hourly":
+        if payload.minute is None or not 0 <= payload.minute <= 59:
+            raise HTTPException(status_code=400, detail="Minute must be between 0 and 59")
+        return {"type": "hourly", "minute": payload.minute}
+    if kind == "weekly":
+        days = [d for d in WEEKDAYS if d in {x.lower() for x in payload.days or []}]
+        if not days or len(days) != len({x.lower() for x in payload.days or []}):
+            raise HTTPException(status_code=400, detail="Pick at least one valid weekday")
+        return {"type": "weekly", "days": days, "time": check_time(payload.time)}
+    if kind == "monthly":
+        dates = sorted(set(payload.dates or []))
+        if not dates or any(not 1 <= d <= 31 for d in dates):
+            raise HTTPException(status_code=400, detail="Pick at least one day of the month between 1 and 31")
+        return {"type": "monthly", "dates": dates, "time": check_time(payload.time)}
+    if kind == "cron":
+        expression = (payload.expression or "").strip()
+        if len(expression.split()) != 5:
+            raise HTTPException(status_code=400, detail="Cron expression must have 5 fields")
+        return {"type": "cron", "expression": expression}
+    raise HTTPException(status_code=400, detail=f"Unknown schedule type {payload.type!r}")
+
+
+@app.put("/api/settings/schedules/{service}")
+def update_schedule(service: str, payload: SchedulePayload):
+    """Replace a service's schedule, keeping unrelated scheduler options such as dry_run."""
+    if service not in SCHEDULE_SERVICES:
+        raise HTTPException(status_code=404, detail=f"Unknown service: {service}")
+    block = _schedule_block(payload)
+    config = _require_config()
+    scheduler = _section(config, "scheduler")
+    current = scheduler.get(service) if isinstance(scheduler.get(service), dict) else {}
+    kept = {k: v for k, v in current.items() if k != "type" and k not in SCHEDULE_KEYS}
+    scheduler[service] = {**block, **kept}
+    _persist(config)
+    return {"success": True, "schedule": block, "next_run": compute_next_run(block)}
+
+
+class NotificationsPayload(BaseModel):
+    enabled: bool
+    webhook_url: Optional[str] = Field(None, max_length=512)
+
+
+def _check_webhook(url: str) -> str:
+    """Require an https webhook URL."""
+    url = url.strip()
+    if not url.lower().startswith("https://") or not HTTP_URL_RE.match(url):
+        raise HTTPException(status_code=400, detail="Webhook URL must start with https://")
+    return url
+
+
+@app.put("/api/settings/notifications")
+def update_notifications(payload: NotificationsPayload):
+    """Toggle notifications and optionally replace the Discord webhook (omit to keep it)."""
+    config = _require_config()
+    notifications = _section(config, "notifications")
+    discord = _section(notifications, "discord")
+    if payload.webhook_url is not None:
+        discord["webhook_url"] = _check_webhook(payload.webhook_url) if payload.webhook_url.strip() else ""
+    if payload.enabled and not discord.get("webhook_url"):
+        raise HTTPException(status_code=400, detail="Set a Discord webhook URL before enabling notifications")
+    notifications["enabled"] = payload.enabled
+    _persist(config)
+    return {"success": True}
+
+
+class WebhookTestPayload(BaseModel):
+    webhook_url: Optional[str] = Field(None, max_length=512)
+
+
+@app.post("/api/settings/notifications/test")
+def test_notifications(payload: WebhookTestPayload):
+    """Send a test message to the given webhook, or the saved one."""
+    import requests as _req
+    url = (payload.webhook_url or "").strip()
+    if not url:
+        url = str(_node(load_config(), "notifications", "discord").get("webhook_url") or "")
+        if not url:
+            raise HTTPException(status_code=400, detail="No Discord webhook URL is configured")
+    url = _check_webhook(url)
+    body = {"embeds": [{
+        "title": "DAKOSYS test notification",
+        "description": "Notifications from DAKOSYS will arrive here.",
+        "color": 7506394,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }]}
+    try:
+        resp = _req.post(url, json=body, timeout=10, allow_redirects=False)
+    except Exception as e:
+        return {"success": False, "error": f"Could not reach webhook: {type(e).__name__}"}
+    if resp.status_code >= 300:
+        return {"success": False, "error": f"Webhook returned HTTP {resp.status_code}"}
+    return {"success": True, "error": None}
+
+
+class PlexSettingsPayload(BaseModel):
+    url: str = Field(..., max_length=512)
+    token: Optional[str] = Field(None, max_length=256)
+
+
+def _plex_target(payload: PlexSettingsPayload) -> tuple:
+    """Resolve URL and token, falling back to the saved token when none is given."""
+    url = payload.url.strip().rstrip("/")
+    if not HTTP_URL_RE.match(url):
+        raise HTTPException(status_code=400, detail="Plex URL must start with http:// or https://")
+    token = (payload.token or "").strip() or str(_node(load_config(), "plex").get("token") or "")
+    if not token:
+        raise HTTPException(status_code=400, detail="Enter a Plex token")
+    return url, token
+
+
+@app.post("/api/settings/plex/test")
+def test_plex(payload: PlexSettingsPayload):
+    """Connect to Plex and report the server name, version and library count."""
+    url, token = _plex_target(payload)
+    try:
+        from plexapi.server import PlexServer
+        plex = PlexServer(url, token, timeout=10)
+        sections = [s for s in plex.library.sections() if s.type in ("movie", "show")]
+        return {"success": True, "error": None, "server": plex.friendlyName,
+                "version": plex.version, "libraries": len(sections)}
+    except Exception as e:
+        return {"success": False, "error": str(e)[:300]}
+
+
+@app.put("/api/settings/plex")
+def update_plex(payload: PlexSettingsPayload):
+    """Save the Plex URL and, when given, a new token."""
+    url, token = _plex_target(payload)
+    config = _require_config()
+    plex = _section(config, "plex")
+    plex["url"] = url
+    plex["token"] = token
+    _persist(config)
+    return {"success": True}
+
+
+class CredentialsPayload(BaseModel):
+    current_password: str = Field("", max_length=1024)
+    username: str = Field(..., max_length=256)
+    new_password: str = Field(..., max_length=1024)
+
+
+@app.put("/api/settings/password")
+def change_dashboard_credentials(payload: CredentialsPayload, request: Request):
+    """Set or change the local dashboard login; other sessions are signed out."""
+    auth = web_auth.current_settings()
+    if auth.local_enabled and not web_auth.check_password(
+            payload.current_password, f"{request.client.host if request.client else 'unknown'}|password-change"):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    try:
+        block = web_auth.local_login_block(payload.username, payload.new_password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    previous = web_auth.session_record(request)
+    config = _require_config()
+    _section(config, "web_ui", "auth")["local"] = block
+    _persist(config)
+    auth = web_auth.apply_config(config)
+    if previous and previous["user"].get("method") == "oidc":
+        web_auth.start_session(request, previous["user"]["name"], "oidc", previous.get("id_token"))
+    else:
+        web_auth.start_session(request, auth.local_username, "local")
+    return {"success": True, "username": auth.local_username}
 
 
 class TraktDeviceCodePayload(BaseModel):

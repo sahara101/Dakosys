@@ -25,18 +25,102 @@ import type {
   PlexLibrariesSetupResponse,
   TraktTestResult,
   IgnoredMappingsResponse,
+  AuthMeResponse,
+  LoginResponse,
+  LogoutResponse,
+  SettingsResponse,
+  ScheduleConfig,
+  ScheduleUpdateResponse,
+  TestResult,
+  PlexTestResult,
+  CredentialsUpdateResponse,
 } from "@/types/api";
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string | null;
+
+  constructor(status: number, text: string) {
+    super(`API error ${status}: ${text}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = parseDetail(text);
+  }
+}
+
+function parseDetail(text: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && "detail" in parsed) {
+      const { detail } = parsed as { detail: unknown };
+      return typeof detail === "string" ? detail : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function safeNextPath(value: string | null | undefined): string | null {
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) {
+    return null;
+  }
+  return value;
+}
+
+export function isLoginPath(path: string): boolean {
+  return /^\/login(?:[/?#]|$)/.test(path);
+}
+
+export function loginPath(next?: string | null): string {
+  const target = safeNextPath(next);
+  return target && !isLoginPath(target) ? `/login?next=${encodeURIComponent(target)}` : "/login";
+}
+
+export function currentPath(): string {
+  return window.location.pathname + window.location.search;
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+  const headers = new Headers(init?.headers);
+  headers.set("X-DAKOSYS-CSRF", "1");
+  const res = await fetch(path, { ...init, headers });
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
-    throw new Error(`API error ${res.status}: ${text}`);
+    if (
+      res.status === 401 &&
+      !path.startsWith("/api/auth/") &&
+      typeof window !== "undefined" &&
+      !isLoginPath(window.location.pathname)
+    ) {
+      window.location.href = loginPath(currentPath());
+    }
+    throw new ApiError(res.status, text);
   }
   return res.json() as Promise<T>;
 }
 
+function jsonBody(method: string, body: unknown): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
 export const api = {
+  getAuthMe: () => apiFetch<AuthMeResponse>("/api/auth/me", { cache: "no-store" }),
+
+  login: (username: string, password: string) =>
+    apiFetch<LoginResponse>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () => apiFetch<LogoutResponse>("/api/auth/logout", { method: "POST" }),
+
+  oidcLoginUrl: (next?: string | null) => {
+    const target = safeNextPath(next);
+    return target ? `/api/auth/oidc/login?next=${encodeURIComponent(target)}` : "/api/auth/oidc/login";
+  },
+
   getStatus: () => apiFetch<StatusResponse>("/api/status"),
 
   getTVStatus: () => apiFetch<TVStatusResponse>("/api/tv-status"),
@@ -67,6 +151,29 @@ export const api = {
     apiFetch<{ success: boolean; service: string; enabled: boolean }>(
       `/api/services/${service}`,
       { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) },
+    ),
+
+  getSettings: () => apiFetch<SettingsResponse>("/api/settings", { cache: "no-store" }),
+
+  updateSchedule: (service: ServiceName, schedule: ScheduleConfig) =>
+    apiFetch<ScheduleUpdateResponse>(`/api/settings/schedules/${service}`, jsonBody("PUT", schedule)),
+
+  updateNotifications: (enabled: boolean, webhookUrl?: string) =>
+    apiFetch<{ success: boolean }>("/api/settings/notifications", jsonBody("PUT", { enabled, webhook_url: webhookUrl })),
+
+  testNotifications: (webhookUrl?: string) =>
+    apiFetch<TestResult>("/api/settings/notifications/test", jsonBody("POST", { webhook_url: webhookUrl })),
+
+  testPlex: (url: string, token?: string) =>
+    apiFetch<PlexTestResult>("/api/settings/plex/test", jsonBody("POST", { url, token })),
+
+  updatePlex: (url: string, token?: string) =>
+    apiFetch<{ success: boolean }>("/api/settings/plex", jsonBody("PUT", { url, token })),
+
+  updateCredentials: (currentPassword: string, username: string, newPassword: string) =>
+    apiFetch<CredentialsUpdateResponse>(
+      "/api/settings/password",
+      jsonBody("PUT", { current_password: currentPassword, username, new_password: newPassword }),
     ),
 
   getAnimeSchedule: () => apiFetch<AnimeScheduleResponse>("/api/anime-schedule"),

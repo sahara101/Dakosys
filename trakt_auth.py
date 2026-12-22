@@ -11,6 +11,7 @@ import yaml
 import requests
 import logging
 from rich.console import Console
+from shared_utils import open_private
 
 # Initialize console and logger
 console = Console()
@@ -75,7 +76,7 @@ def store_trakt_tokens(access_token, refresh_token, created_at, expires_in):
         
     token_file = os.path.join(data_dir, 'trakt_token.json')
     try:
-        with open(token_file, 'w') as file:
+        with open_private(token_file) as file:
             json.dump({
                 'access_token': access_token,
                 'refresh_token': refresh_token,
@@ -434,7 +435,7 @@ def ensure_auth_during_setup(config):
                 else:
                     config_path = get_config_path()
                     
-                with open(config_path, 'w') as file:
+                with open_private(config_path) as file:
                     yaml.dump(config, file)
                 
             console.print(f"[green]Successfully authenticated as {authenticated_username}[/green]")

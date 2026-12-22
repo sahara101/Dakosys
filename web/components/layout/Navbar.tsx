@@ -1,8 +1,12 @@
 "use client";
 
+import { useCallback, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { clsx } from "clsx";
+import { Button } from "@nextui-org/react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { api } from "@/lib/api";
 
 interface NavChild {
   href: string;
@@ -72,6 +76,16 @@ const navItems: NavItem[] = [
     ],
   },
   {
+    href: "/settings",
+    label: "Settings",
+    icon: (
+      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+          d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+      </svg>
+    ),
+  },
+  {
     href: "/config",
     label: "Config",
     icon: (
@@ -98,6 +112,22 @@ const navItems: NavItem[] = [
 export function Navbar({ isOpen = false, onClose }: NavbarProps) {
   const rawPathname = usePathname();
   const pathname = rawPathname.replace(/\/$/, "") || "/";
+  const { me } = useAuth();
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const user = me?.auth_enabled ? me.user : null;
+
+  const handleSignOut = useCallback(async () => {
+    setSigningOut(true);
+    setSignOutError(null);
+    try {
+      const { redirect } = await api.logout();
+      window.location.href = redirect || "/login";
+    } catch {
+      setSignOutError("Sign out failed. Try again.");
+      setSigningOut(false);
+    }
+  }, []);
 
   return (
     <aside
@@ -169,6 +199,35 @@ export function Navbar({ isOpen = false, onClose }: NavbarProps) {
         })}
       </nav>
 
+      {user && (
+        <div className="p-3 border-t border-zinc-800 space-y-2">
+          <div className="flex items-center gap-3 px-1">
+            <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-300 text-xs font-semibold shrink-0">
+              {user.name.charAt(0).toUpperCase() || "?"}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm text-white truncate" title={user.name}>
+                {user.name}
+              </p>
+              <p className="text-[10px] text-zinc-500 truncate">
+                {user.method === "oidc" ? me?.methods.oidc?.name ?? "SSO" : "Local account"}
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="bordered"
+            fullWidth
+            isLoading={signingOut}
+            onPress={handleSignOut}
+            className="border-zinc-700 text-zinc-300 hover:text-white"
+          >
+            Sign out
+          </Button>
+          {signOutError && <p className="text-red-400 text-xs px-1">{signOutError}</p>}
+        </div>
+      )}
+
       {/* Footer */}
       <div className="p-4 border-t border-zinc-800 space-y-1">
         <a
@@ -177,7 +236,7 @@ export function Navbar({ isOpen = false, onClose }: NavbarProps) {
           rel="noopener noreferrer"
           className="text-zinc-600 hover:text-zinc-400 text-xs text-center block transition-colors"
         >
-          DAKOSYS v2.3.0
+          DAKOSYS v2.4.0
         </a>
         <a
           href="https://www.thetvdb.com/"

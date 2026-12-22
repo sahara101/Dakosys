@@ -1,12 +1,37 @@
 "use client";
 
-import { useState } from "react";
-import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { Spinner } from "@nextui-org/react";
 import { Navbar } from "@/components/layout/Navbar";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { currentPath, loginPath } from "@/lib/api";
 
 export function ConditionalLayout({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const pathname = usePathname().replace(/\/$/, "") || "/";
+  const router = useRouter();
+  const { me, loading } = useAuth();
+  const isLoginPage = pathname === "/login";
+  const mustSignIn = !!me && me.auth_enabled && !me.authenticated && !isLoginPage;
+
+  useEffect(() => {
+    if (mustSignIn) {
+      router.replace(loginPath(currentPath()));
+    }
+  }, [mustSignIn, router]);
+
+  if (isLoginPage) {
+    return <div className="min-h-screen p-4 sm:p-6">{children}</div>;
+  }
+
+  if (loading || mustSignIn) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <Spinner color="secondary" />
+      </div>
+    );
+  }
 
   if (pathname === "/setup") {
     return <div className="min-h-screen p-4 sm:p-6">{children}</div>;

@@ -10,7 +10,7 @@ import logging
 import yaml
 import requests
 from rich.console import Console
-from shared_utils import setup_rotating_logger
+from shared_utils import setup_rotating_logger, open_private
 
 __all__ = ['setup_assets', 'sync_anime_episode_collections', 'create_anime_overlay_files', 'update_anime_episode_collections']
 
@@ -398,7 +398,7 @@ if __name__ == "__main__":
         setup_result = setup_assets(config)
 
         if setup_result:
-            with open(config_path, 'w') as file:
+            with open_private(config_path) as file:
                 yaml.dump(config, file)
     except Exception as e:
         logger.error(f"Error loading configuration: {str(e)}")

@@ -1,4 +1,5 @@
 import logging
+import os
 import datetime
 
 def connect_to_plex():
@@ -137,3 +138,10 @@ class DockerLogFormatter(logging.Formatter):
             formatted_msg += f"\n{self.COLORS['TIMESTAMP']}{timestamp}{reset} {self.COLORS['ERROR']}⚡ EXCEPTION:{reset} {exception}"
 
         return formatted_msg
+
+
+def open_private(path, mode="w"):
+    """Open a file for writing with owner-only (0600) permissions."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    return os.fdopen(fd, mode)

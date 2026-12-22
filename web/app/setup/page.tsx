@@ -47,6 +47,10 @@ interface WizardState {
   notif_enabled: boolean;
   discord_webhook: string;
   list_privacy: "private" | "public";
+  dash_auth_enabled: boolean;
+  dash_username: string;
+  dash_password: string;
+  dash_password_confirm: string;
 }
 
 const defaultSchedule = (defaults: Partial<ServiceSchedule> = {}): ServiceSchedule => ({
@@ -61,7 +65,8 @@ const defaultSchedule = (defaults: Partial<ServiceSchedule> = {}): ServiceSchedu
   ...defaults,
 });
 
-const TOTAL_STEPS = 8;
+const TOTAL_STEPS = 9;
+const MIN_PASSWORD_LENGTH = 8;
 
 function LibTagInput({
   label,
@@ -265,6 +270,10 @@ export default function SetupPage() {
     notif_enabled: false,
     discord_webhook: "",
     list_privacy: "private",
+    dash_auth_enabled: true,
+    dash_username: "admin",
+    dash_password: "",
+    dash_password_confirm: "",
   });
 
   const update = (patch: Partial<WizardState>) => setW((prev) => ({ ...prev, ...patch }));
@@ -359,6 +368,10 @@ export default function SetupPage() {
   };
 
   const handleSave = async () => {
+    if (dashAuthError) {
+      setSaveError(dashAuthError);
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     try {
@@ -422,9 +435,16 @@ export default function SetupPage() {
         list_privacy: w.list_privacy,
         tmdb_api_key: w.tmdb_api_key,
         tvdb_api_key: w.tvdb_api_key,
+        dashboard_auth: w.dash_auth_enabled
+          ? { username: w.dash_username.trim(), password: w.dash_password }
+          : null,
       };
-      await api.runSetup(payload);
-      router.replace("/dashboard");
+      const result = await api.runSetup(payload);
+      if (result.auth_enabled) {
+        window.location.href = "/login?next=%2Fdashboard";
+      } else {
+        router.replace("/dashboard");
+      }
     } catch (e: unknown) {
       setSaveError(e instanceof Error ? e.message : "Setup failed");
     } finally {
@@ -441,6 +461,16 @@ export default function SetupPage() {
   const tvUsesTrakt = w.tv_status_tracker.enabled && w.tv_metadata_provider === "trakt";
   const tvUsesTvdb = w.tv_status_tracker.enabled && w.tv_metadata_provider === "tvdb";
   const needsTrakt = w.anime_episode_type.enabled || tvUsesTrakt;
+
+  const dashAuthError = !w.dash_auth_enabled
+    ? null
+    : !w.dash_username.trim()
+    ? "Enter a username for the dashboard login."
+    : w.dash_password.length < MIN_PASSWORD_LENGTH
+    ? `The dashboard password must be at least ${MIN_PASSWORD_LENGTH} characters.`
+    : w.dash_password !== w.dash_password_confirm
+    ? "The dashboard passwords do not match."
+    : null;
 
   const stepContent = () => {
     switch (step) {
@@ -1204,6 +1234,70 @@ export default function SetupPage() {
         return (
           <div className="space-y-6">
             <div>
+              <h2 className="text-xl font-semibold text-white mb-1">Dashboard Login</h2>
+              <p className="text-zinc-400 text-sm">
+                Without a login, anyone who can reach this dashboard can change your configuration, including your Plex token and API keys.
+              </p>
+            </div>
+
+            <div className="bg-zinc-900 rounded-lg p-4 border border-zinc-800 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-white font-medium">Protect the dashboard</p>
+                  <p className="text-zinc-500 text-xs">Require a username and password to open the dashboard</p>
+                </div>
+                <Switch
+                  isSelected={w.dash_auth_enabled}
+                  onValueChange={(v) => update({ dash_auth_enabled: v })}
+                  color="secondary"
+                  aria-label="Protect the dashboard"
+                />
+              </div>
+              {w.dash_auth_enabled ? (
+                <div className="space-y-3">
+                  <Input
+                    label="Username"
+                    autoComplete="username"
+                    value={w.dash_username}
+                    onChange={(e) => update({ dash_username: e.target.value })}
+                    classNames={{ input: "text-white", inputWrapper: "bg-zinc-800 border-zinc-700", label: "text-zinc-400" }}
+                  />
+                  <Input
+                    label="Password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={w.dash_password}
+                    onChange={(e) => update({ dash_password: e.target.value })}
+                    description={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                    classNames={{ input: "text-white", inputWrapper: "bg-zinc-800 border-zinc-700", label: "text-zinc-400", description: "text-zinc-500" }}
+                  />
+                  <Input
+                    label="Confirm password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={w.dash_password_confirm}
+                    onChange={(e) => update({ dash_password_confirm: e.target.value })}
+                    isInvalid={!!w.dash_password_confirm && w.dash_password !== w.dash_password_confirm}
+                    errorMessage="Passwords do not match"
+                    classNames={{ input: "text-white", inputWrapper: "bg-zinc-800 border-zinc-700", label: "text-zinc-400" }}
+                  />
+                  <p className="text-zinc-500 text-xs">
+                    The password is stored as an argon2id hash, never in plain text. Single sign-on (OIDC) can be added later in the config editor.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-yellow-400 text-sm">
+                  The dashboard will stay open to anyone who can reach it. An existing login in config.yaml is kept.
+                </p>
+              )}
+            </div>
+          </div>
+        );
+
+      case 9:
+        return (
+          <div className="space-y-6">
+            <div>
               <h2 className="text-xl font-semibold text-white mb-1">Review & Save</h2>
               <p className="text-zinc-400 text-sm">Check your configuration, then click Save to create config.yaml.</p>
             </div>
@@ -1259,6 +1353,11 @@ export default function SetupPage() {
                   )}
                 </>
               )}
+              <ReviewRow
+                label="Dashboard login"
+                value={w.dash_auth_enabled ? (dashAuthError ? "Incomplete" : `Enabled for ${w.dash_username.trim()}`) : "Off"}
+                warn={!w.dash_auth_enabled || !!dashAuthError}
+              />
               <ReviewRow label="Notifications" value={w.notif_enabled ? (w.discord_webhook ? "Discord enabled" : "Enabled (no webhook)") : "Disabled"} />
               {w.anime_episode_type.enabled && <ReviewRow label="List privacy" value={w.list_privacy} />}
             </div>
@@ -1288,7 +1387,7 @@ export default function SetupPage() {
 
   const stepTitles = [
     "Basic Settings", "Plex", "Libraries", "Services",
-    "Kometa", "API Keys", "Notifications", "Review",
+    "Kometa", "API Keys", "Notifications", "Security", "Review",
   ];
 
   return (

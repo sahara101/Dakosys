@@ -14,6 +14,7 @@ import requests
 import json
 import argparse
 from rich.console import Console
+from shared_utils import open_private
 
 console = Console()
 
@@ -1069,6 +1070,8 @@ def run_setup():
                             if webhook_url:
                                 test_discord_notification(webhook_url)
 
+    setup_dashboard_login(config, existing_config)
+
     save_config_with_comments(config, config_path)
 
     console.print(f"\n[bold green]Configuration saved to {config_path}[/bold green]")
@@ -1215,6 +1218,12 @@ def run_setup():
     else:
         console.print("❌ Notifications [red]DISABLED[/red]")
 
+    local_login = ((config.get('web_ui') or {}).get('auth') or {}).get('local') or {}
+    if local_login.get('enabled'):
+        console.print(f"✅ Dashboard Login [green]ENABLED[/green] [dim]({local_login.get('username')})[/dim]")
+    else:
+        console.print("❌ Dashboard Login [red]OFF[/red] [dim](anyone who can reach the web UI has full access)[/dim]")
+
     # Important volume mapping information
     console.print("\n[bold yellow]Important:[/bold yellow] Make sure to map these directories in your docker-compose.yml:")
     console.print(f"  Container path: {yaml_output_dir}")
@@ -1231,9 +1240,49 @@ def run_setup():
     if config['services']['anime_episode_type']['enabled']:
         console.print("2. Create your first anime list: [green]docker compose run --rm dakosys create-all 'One Piece' or docker compose run --rm dakosys create one-piece MANGA [/green]")
 
+def setup_dashboard_login(config, existing_config):
+    """Prompt for the web dashboard login and keep any existing web_ui settings."""
+    from web_auth import MIN_PASSWORD_LENGTH, local_login_block
+
+    existing_web_ui = existing_config.get('web_ui')
+    if isinstance(existing_web_ui, dict):
+        config['web_ui'] = existing_web_ui
+
+    console.print("\n[bold]Dashboard Login[/bold]")
+    console.print("[yellow]Without a login, anyone who can reach the web dashboard can change your configuration.[/yellow]")
+
+    existing_local = ((config.get('web_ui') or {}).get('auth') or {}).get('local') or {}
+    if existing_local.get('enabled') and existing_local.get('password_hash'):
+        if click.confirm(f"Keep the existing dashboard login for '{existing_local.get('username')}'?", default=True):
+            return
+
+    if not click.confirm("Protect the web dashboard with a username and password?", default=True):
+        console.print("[yellow]The dashboard will stay open. Run setup again or see the README to add a login later.[/yellow]")
+        return
+
+    while True:
+        username = click.prompt("Dashboard username", default="admin")
+        password = click.prompt(
+            f"Dashboard password (at least {MIN_PASSWORD_LENGTH} characters)",
+            hide_input=True,
+            confirmation_prompt=True,
+        )
+        try:
+            local = local_login_block(username, password)
+            break
+        except ValueError as e:
+            console.print(f"[red]{e}[/red]")
+
+    web_ui = config.setdefault('web_ui', {})
+    if not isinstance(web_ui.get('auth'), dict):
+        web_ui['auth'] = {}
+    web_ui['auth']['local'] = local
+    console.print("[green]Dashboard login saved. The password is stored as an argon2id hash.[/green]")
+
+
 def save_config_with_comments(config, path):
     """Save config to YAML with comments."""
-    with open(path, 'w') as file:
+    with open_private(path) as file:
         # Write the tv_status_tracker.overlay section with a comment explaining overlay_style options
         if 'services' in config and 'tv_status_tracker' in config['services']:
             tv_status_overlay = config['services']['tv_status_tracker']['overlay']

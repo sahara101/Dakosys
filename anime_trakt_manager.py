@@ -21,7 +21,7 @@ from plexapi.server import PlexServer
 from rich.console import Console
 from rich.progress import Progress, TextColumn, BarColumn, TaskProgressColumn
 from rich.table import Table
-from shared_utils import setup_rotating_logger
+from shared_utils import setup_rotating_logger, open_private
 
 import trakt_auth
 console = Console()
@@ -1693,9 +1693,17 @@ def _create_list_internal(anime_name, episode_type, match_by="hybrid"):
 def cli():
     """Dakosys: Kometa overlay generator for anime episode type; next airing and size calculation."""
     # Load configuration unless we're running setup
-    if 'setup' not in sys.argv:
+    if 'setup' not in sys.argv and 'hash-password' not in sys.argv:
         if not load_config():
             sys.exit(1)
+
+
+@cli.command('hash-password')
+def hash_password_cmd():
+    """Generate an argon2 hash for web_ui.auth.local.password_hash."""
+    from web_auth import hash_password
+    password = click.prompt("Password", hide_input=True, confirmation_prompt=True)
+    click.echo(hash_password(password))
 
 @cli.command()
 @click.argument('service', required=False, type=click.Choice(['anime_episode_type', 'tv_status_tracker', 'size_overlay']))
@@ -2024,7 +2032,7 @@ def test_scheduler():
 
         # Save modified config temporarily
         temp_config_path = os.path.join(DATA_DIR, 'temp_config.yaml')
-        with open(temp_config_path, 'w') as f:
+        with open_private(temp_config_path) as f:
             yaml.dump(config_to_save, f)
 
         # Import and run the scheduler in test mode
@@ -2067,7 +2075,7 @@ def test_scheduler():
         if 'title_mappings' in config_to_save:
             del config_to_save['title_mappings']
         
-        with open(CONFIG_FILE, 'w') as f:
+        with open_private(CONFIG_FILE) as f:
             yaml.dump(config_to_save, f)
 
         # Remove temp config
@@ -2646,7 +2654,7 @@ def smart_create_all(anime_name):
 
                 # Save the cleaned config
                 config_path = "/app/config/config.yaml" if os.environ.get('RUNNING_IN_DOCKER') == 'true' else "config/config.yaml"
-                with open(config_path, 'w') as file:
+                with open_private(config_path) as file:
                     yaml.dump(config_to_save, file)
 
                 console.print(f"[bold green]Added '{plex_show_name}' to automatic update schedule![/bold green]")
@@ -2762,7 +2770,7 @@ def schedule(action, anime_name=None):
 
             # Save the cleaned config
             config_path = "/app/config/config.yaml" if os.environ.get('RUNNING_IN_DOCKER') == 'true' else CONFIG_FILE
-            with open(config_path, 'w') as file:
+            with open_private(config_path) as file:
                 yaml.dump(config_to_save, file)
 
             console.print(f"[bold green]Added '{anime_name}' to automatic update schedule![/bold green]")
@@ -2801,7 +2809,7 @@ def schedule(action, anime_name=None):
 
             # Save the cleaned config
             config_path = "/app/config/config.yaml" if os.environ.get('RUNNING_IN_DOCKER') == 'true' else CONFIG_FILE
-            with open(config_path, 'w') as file:
+            with open_private(config_path) as file:
                 yaml.dump(config_to_save, file)
 
             console.print(f"[bold green]Removed '{anime_name}' from automatic update schedule![/bold green]")
@@ -3479,7 +3487,7 @@ def delete_list_implementation(anime_name, episode_type, all_types, force):
             
             # Save the cleaned config
             config_path = "/app/config/config.yaml" if os.environ.get('RUNNING_IN_DOCKER') == 'true' else CONFIG_FILE
-            with open(config_path, 'w') as file:
+            with open_private(config_path) as file:
                 yaml.dump(config_to_save, file)
 
             console.print(f"[green]Removed {plex_name} from scheduler.[/green]")

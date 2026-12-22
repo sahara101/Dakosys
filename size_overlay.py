@@ -102,6 +102,19 @@ def get_library_sections(plex, library_types=None):
         logger.error(f"Error getting library sections: {str(e)}")
         return []
 
+def sum_part_sizes(media_items):
+    """Return (total bytes, count of parts Plex reports without a size)."""
+    total = 0
+    pending = 0
+    for media in media_items:
+        for part in media.parts:
+            if part.size is None:
+                pending += 1
+            else:
+                total += part.size
+    return total, pending
+
+
 def process_movie_library(plex, library):
     """Process a movie library to get size information.
     
@@ -127,10 +140,9 @@ def process_movie_library(plex, library):
         
         for movie in all_movies:
             try:
-                total_size_bytes = 0
-                for media in movie.media:
-                    for part in media.parts:
-                        total_size_bytes += part.size
+                total_size_bytes, pending = sum_part_sizes(movie.media)
+                if pending:
+                    logger.info(f"Movie {movie.title}: {pending} file(s) have no size in Plex yet (still importing?); keeping last known size")
                 
                 size_gb = round(total_size_bytes / 1073741824, 2)
                 total_size_gb += size_gb
@@ -140,7 +152,8 @@ def process_movie_library(plex, library):
                     'year': movie.year,
                     'size_gb': size_gb,
                     'key': movie.key,
-                    'numerical_key': extract_key(movie.key)
+                    'numerical_key': extract_key(movie.key),
+                    'size_pending': bool(pending)
                 })
                 
                 processed_movies += 1
@@ -184,13 +197,16 @@ def process_show_library(plex, library):
             try:
                 total_size_bytes = 0
                 episode_count = 0
-                
+                pending = 0
+
                 for season in show.seasons():
                     for episode in season.episodes():
                         episode_count += 1
-                        for media in episode.media:
-                            for part in media.parts:
-                                total_size_bytes += part.size
+                        episode_bytes, episode_pending = sum_part_sizes(episode.media)
+                        total_size_bytes += episode_bytes
+                        pending += episode_pending
+                if pending:
+                    logger.info(f"Show {show.title}: {pending} file(s) have no size in Plex yet (still importing?); keeping last known size")
                 
                 size_gb = round(total_size_bytes / 1073741824, 2)
                 total_size_gb += size_gb
@@ -202,7 +218,8 @@ def process_show_library(plex, library):
                     'size_gb': size_gb,
                     'key': show.key,
                     'numerical_key': extract_key(show.key),
-                    'episode_count': episode_count
+                    'episode_count': episode_count,
+                    'size_pending': bool(pending)
                 })
                 
                 processed_shows += 1
@@ -475,6 +492,16 @@ def track_library_changes(library_title, library_type, current_data, previous_si
         Tuple of (library_key, total_size, size_diff, item_changes)
     """
     library_key = f"{library_type}:{library_title}"
+
+    previous_library = previous_sizes.get(library_key, {})
+    for item in current_data:
+        if not item.get('size_pending'):
+            continue
+        unique_key = f"{item['title']} ({item['year']})"
+        if unique_key in previous_library.get('items', {}):
+            item['size_gb'] = previous_library['items'][unique_key]
+            if library_type == 'show' and unique_key in previous_library.get('episodes', {}):
+                item['episode_count'] = previous_library['episodes'][unique_key]
 
     total_size = sum(item['size_gb'] for item in current_data)
 

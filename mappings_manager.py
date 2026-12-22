@@ -8,6 +8,7 @@ import os
 import yaml
 import logging
 from rich.console import Console
+from shared_utils import open_private
 
 console = Console()
 
@@ -86,7 +87,7 @@ def save_mappings(mappings, migrate_from_config=False):
                 if 'title_mappings' in config:
                     del config['title_mappings']
                 
-                with open(CONFIG_FILE, 'w') as file:
+                with open_private(CONFIG_FILE) as file:
                     yaml.dump(config, file)
                 
                 logger.info(f"Updated {CONFIG_FILE} to remove migrated mappings")

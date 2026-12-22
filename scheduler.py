@@ -60,6 +60,28 @@ def load_config():
         logger.error(f"Error loading configuration: {str(e)}")
         return None
 
+SCHEDULED_SERVICES = ("anime_episode_type", "tv_status_tracker", "size_overlay")
+
+
+def schedule_fingerprint():
+    """Return a digest of the config parts that shape the job schedule, or None if unreadable."""
+    try:
+        with open(CONFIG_FILE, 'r') as file:
+            config = yaml.safe_load(file) or {}
+    except Exception:
+        return None
+    services = config.get('services') or {}
+    scheduler = config.get('scheduler') or {}
+    material = {
+        name: [
+            (services.get(name) or {}).get('enabled') if isinstance(services.get(name), dict) else None,
+            scheduler.get(name),
+        ]
+        for name in SCHEDULED_SERVICES
+    }
+    return repr(sorted(material.items()))
+
+
 def validate_time_format(time_str):
     """Validate time string format (HH:MM)."""
     time_str = str(time_str)
@@ -465,9 +487,9 @@ def run_scheduler():
 
     logger.info("Starting scheduler")
 
+    watched = schedule_fingerprint()
     if not setup_scheduler():
-        logger.error("Failed to setup scheduler. No services will run.")
-        return False
+        logger.error("Failed to setup scheduler. No services will run until the configuration changes.")
 
     # Run pending jobs on startup in case we're close to a scheduled time
     schedule.run_pending()
@@ -491,7 +513,12 @@ def run_scheduler():
     try:
         while not stop_event.is_set():
             schedule.run_pending()
-            time.sleep(60)  # Check every minute
+            stop_event.wait(60)
+            current = schedule_fingerprint()
+            if current is not None and current != watched:
+                logger.info("Schedule settings changed; reloading scheduler")
+                setup_scheduler()
+                watched = current
     except KeyboardInterrupt:
         logger.info("Scheduler interrupted by user")
         stop_scheduler()

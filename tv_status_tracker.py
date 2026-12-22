@@ -7,6 +7,7 @@ for airing episodes, season finales, and other special events.
 """
 
 import os
+import re
 import sys
 import json
 import yaml
@@ -31,6 +32,8 @@ TRAKT_ACCESS_DENIED_STATUSES = {401, 403, 420, 426}
 TEXT_FILE_MIN_KOMETA = (2, 3, 1)
 
 OVERLAY_STYLES = {'background_color', 'colored_text'}
+
+DEFAULT_NEXT_AIRING_POSTER_REF = 'config/assets/Next Airing/poster.jpg'
 
 _AIR_DATE_FORMATS = (
     '%Y-%m-%dT%H:%M:%S.%fZ',
@@ -132,6 +135,10 @@ class TVStatusTracker:
             kometa_path = os.path.join('config', collections_name,
                                        os.path.basename(self.next_airing_text_file))
         self.next_airing_text_file_ref = kometa_path
+
+        self.next_airing_poster_ref = str(
+            next_airing_config.get('kometa_poster_path') or DEFAULT_NEXT_AIRING_POSTER_REF
+        ).strip()
 
         self.tmdb_api_key = str(config.get('tmdb_api_key', '') or '').strip()
         default_provider = 'tvdb' if self.tmdb_api_key else 'trakt'
@@ -614,13 +621,21 @@ class TVStatusTracker:
             logging.error(f"Error processing library {library_name}: {str(e)}")
             console.print(f"[red]Error processing library {library_name}: {str(e)}[/red]")
 
+    def apply_poster_path(self, content, poster_path):
+        """Rewrite the file_poster line, returning None when nothing changes."""
+        def replace(match):
+            return f"{match.group(1)}file_poster: '{poster_path}'"
+
+        updated = re.sub(r'^([ \t]*)file_poster:.*$', replace, content, count=1, flags=re.MULTILINE)
+        return updated if updated != content else None
+
     def create_yaml_collections(self):
         """Create YAML collection files for libraries."""
         trakt_template = """
 collections:
   Next Airing {library_name}:
     trakt_list: https://trakt.tv/users/{trakt_username}/lists/next-airing?sort=rank,asc
-    file_poster: 'config/assets/Next Airing/poster.jpg'
+    file_poster: '{poster_path}'
     collection_order: custom
     visible_home: true
     visible_shared: true
@@ -630,12 +645,13 @@ collections:
 collections:
   Next Airing {library_name}:
     text_file: {text_file_path}
-    file_poster: 'config/assets/Next Airing/poster.jpg'
+    file_poster: '{poster_path}'
     collection_order: custom
     visible_home: true
     visible_shared: true
     sync_mode: sync
 """
+        poster_path = self.next_airing_poster_ref.replace("'", "''")
         for library_name in self.libraries:
             yaml_filename = f"{library_name.lower().replace(' ', '-')}-next-airing.yml"
             yaml_filepath = os.path.join(self.collections_dir, yaml_filename)
@@ -643,14 +659,16 @@ collections:
             if self.next_airing_provider == 'text_file':
                 file_content = text_file_template.format(
                     library_name=library_name,
-                    text_file_path=self.next_airing_text_file_ref
+                    text_file_path=self.next_airing_text_file_ref,
+                    poster_path=poster_path
                 )
                 expected_builder = 'text_file:'
                 other_builder = 'trakt_list:'
             else:
                 file_content = trakt_template.format(
                     library_name=library_name,
-                    trakt_username=self.trakt_config.get('username', '')
+                    trakt_username=self.trakt_config.get('username', ''),
+                    poster_path=poster_path
                 )
                 expected_builder = 'trakt_list:'
                 other_builder = 'text_file:'
@@ -665,7 +683,18 @@ collections:
                     continue
 
                 if expected_builder in existing_content:
-                    console.print(f"[dim]YAML collections file for {library_name} already exists[/dim]")
+                    updated_content = self.apply_poster_path(existing_content, poster_path)
+                    if updated_content is None:
+                        console.print(f"[dim]YAML collections file for {library_name} already exists[/dim]")
+                        continue
+                    try:
+                        with open(yaml_filepath, 'w') as file:
+                            file.write(updated_content)
+                        logging.info(f"Updated file_poster in {yaml_filepath}")
+                        console.print(f"[green]Updated poster path in {yaml_filename}[/green]")
+                    except Exception as e:
+                        logging.error(f"Error updating poster path for {library_name}: {str(e)}")
+                        console.print(f"[red]Error updating poster path for {library_name}: {str(e)}[/red]")
                     continue
 
                 if other_builder not in existing_content:

@@ -223,6 +223,7 @@ export interface TraktDevicePollResponse {
 
 export interface SetupResponse {
   success: boolean;
+  auth_enabled?: boolean;
 }
 
 export interface TraktTestResult {
@@ -248,4 +249,84 @@ export interface IgnoredMappingEntry {
 export interface IgnoredMappingsResponse {
   ignored: IgnoredMappingEntry[];
   error?: string;
+}
+
+export type AuthMethod = "local" | "oidc";
+
+export interface AuthUser {
+  name: string;
+  method: AuthMethod;
+}
+
+export interface AuthMethods {
+  local: boolean;
+  oidc: { name: string } | null;
+}
+
+export interface AuthMeResponse {
+  auth_enabled: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+  methods: AuthMethods;
+}
+
+export interface LoginResponse {
+  success: boolean;
+}
+
+export interface LogoutResponse {
+  redirect: string;
+}
+
+export type ScheduleType = "daily" | "hourly" | "weekly" | "monthly" | "cron";
+
+export interface ScheduleConfig {
+  type: ScheduleType;
+  times?: string[];
+  minute?: number;
+  days?: string[];
+  time?: string;
+  dates?: number[];
+  expression?: string;
+}
+
+export interface ServiceSchedule {
+  enabled: boolean;
+  schedule: Partial<ScheduleConfig>;
+  next_run: string | null;
+}
+
+export interface SettingsResponse {
+  schedules: Record<ServiceName, ServiceSchedule>;
+  notifications: { enabled: boolean; webhook_set: boolean };
+  plex: { url: string; token_set: boolean };
+  auth: {
+    enabled: boolean;
+    local_enabled: boolean;
+    local_username: string;
+    oidc_enabled: boolean;
+    oidc_name: string;
+  };
+}
+
+export interface ScheduleUpdateResponse {
+  success: boolean;
+  schedule: ScheduleConfig;
+  next_run: string | null;
+}
+
+export interface TestResult {
+  success: boolean;
+  error: string | null;
+}
+
+export interface PlexTestResult extends TestResult {
+  server?: string;
+  version?: string;
+  libraries?: number;
+}
+
+export interface CredentialsUpdateResponse {
+  success: boolean;
+  username: string;
 }

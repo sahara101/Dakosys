@@ -39,16 +39,95 @@ A web UI accessible at `http://your-host:3000`.
 
 Features:
 - Dashboard with service status, next scheduled runs, and media stats
+- Settings page: service schedules, Discord notifications (with a test button), Plex connection (with a connection test) and the dashboard login, no YAML needed
 - Configuration editor with built-in config reference documenting all options
 - Log viewer for all services
 - Anime management: add anime, view Trakt lists, resolve mapping errors
 - TV status browser and Next Airing list with posters
 - Library size browser
 - Setup wizard for first-time configuration
+- Optional login: local username/password and/or OIDC single sign-on (see [Dashboard Authentication](#dashboard-authentication))
 
 <img width="1728" height="993" alt="image" src="https://github.com/user-attachments/assets/03af3c98-39f2-4121-99e2-74390d90f87b" />
 
-### Notifications
+### Dashboard Authentication
+
+The dashboard is open by default. Anyone who can reach port 3000 can edit your config, which holds your Plex token and Trakt credentials, so turn on a login method if the port is reachable beyond your own machine.
+
+Two methods are supported. Enable either or both, for example OIDC for everyday use plus a local account as a fallback if your identity provider is down.
+
+```yaml
+web_ui:
+  auth:
+    session_max_age: 604800      # seconds, default 7 days
+    secure_cookie: false         # set true when the dashboard is served over HTTPS
+    local:
+      enabled: true
+      username: admin
+      password_hash: "$argon2id$v=19$..."
+    oidc:
+      enabled: true
+      name: Authentik            # login button label
+      discovery_url: https://auth.example.com/application/o/dakosys/.well-known/openid-configuration
+      client_id: dakosys
+      client_secret: "..."
+      scopes: "openid profile email"
+      redirect_uri: ""           # optional, see below
+      username_claim: preferred_username
+      groups_claim: groups
+      allowed_users: []          # matched against username_claim or email
+      allowed_groups: [media-admins]
+```
+
+The setup wizard, both the web `/setup` page and `docker compose run --rm dakosys setup`, offers to create the local login. It is on by default, and the login takes effect as soon as setup finishes. Re-running setup keeps your existing `web_ui` settings. When you edit auth settings in `config.yaml` or the config editor, restart the container to apply them.
+
+### Local login
+
+Passwords are stored as argon2id hashes, never in plain text. Generate one with:
+```
+docker compose run --rm dakosys hash-password
+```
+Once logged in, you can change the username and password under **Settings → Security**. This asks for the current password and signs out every other session. If no local login exists yet, the same form creates one.
+
+After 5 failed attempts in 5 minutes for the same username, a client gets HTTP 429 until the window passes. Failed logins are logged with the client IP (`Dashboard login failed for user ... from ...`), which you can feed to fail2ban. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` (see below) so the limit applies per real client rather than to the proxy.
+
+### OIDC
+
+Works with any OpenID Connect provider (Authentik, Authelia, Keycloak, Pocket ID, Zitadel, Google, ...). Create a confidential client with the authorization code flow and register this redirect URI:
+```
+https://dakosys.example.com/api/auth/oidc/callback
+```
+DAKOSYS uses PKCE (S256) and validates the ID token signature, issuer, audience and nonce through [Authlib](https://authlib.org/). Sign-out also ends the provider session when the provider advertises an `end_session_endpoint`. Register `https://dakosys.example.com/login` as the post-logout redirect URI.
+
+A user is let in only if they match `allowed_users` or one of their groups is in `allowed_groups`. With both lists empty every OIDC login is denied. `allowed_users` matches the `username_claim`, or the `email` claim when the provider marks it `email_verified`. Choose a `username_claim` that users cannot edit themselves. This matters most with public providers such as Google, where anyone can hold an account. If your provider leaves groups out of the ID token, DAKOSYS falls back to the userinfo endpoint. Some providers also need a `groups` scope added to `scopes`.
+
+### Behind a reverse proxy
+
+DAKOSYS builds the callback URL from the incoming request. Behind a reverse proxy, either set `oidc.redirect_uri` explicitly or let uvicorn trust the proxy's `X-Forwarded-*` headers by setting `FORWARDED_ALLOW_IPS` to the proxy's address on the `dakosys-updater` service:
+```yaml
+    environment:
+      - FORWARDED_ALLOW_IPS=172.18.0.0/16
+```
+Set `secure_cookie: true` once the dashboard is served over HTTPS.
+
+### Sessions
+
+Sessions are stored server-side in `data/.sessions.json`. The browser cookie holds only a random session ID, signed with a key generated on first start at `data/.session_secret`. A session ends after `session_max_age` from login, whether or not it is in use, and signing out revokes it on the server. Every session is signed out automatically when you change a login-related auth setting such as the password hash, allow-lists or enabled methods, then restart. To sign out everyone manually, delete `data/.sessions.json` and restart.
+
+### Hardening
+
+Every response tells browsers not to display the dashboard inside a frame on another site (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), which blocks clickjacking. As a result, the dashboard cannot be embedded in an iframe, for example in a homepage dashboard. `config.yaml` and `data/trakt_token.json` are written with `0600` permissions, so only the owner (root inside the container) can read them. To tighten files saved before this release, run `chmod 600 config/config.yaml* data/trakt_token.json` on the host.
+
+### Scripts and CSRF protection
+
+Every `POST`, `PUT` and `DELETE` to `/api/*` must carry the header `X-DAKOSYS-CSRF: 1`, whether or not auth is enabled. A web page cannot send this header to another site without the browser's permission, so other sites, and other apps on your network, cannot trigger actions in your dashboard. The dashboard sends the header itself. Scripts that call the API need to add it:
+```
+curl -X POST -H 'X-DAKOSYS-CSRF: 1' http://your-host:3000/api/run/size_overlay
+```
+
+---
+
+## Notifications
 
 Discord webhook integration.
 
@@ -219,7 +298,7 @@ docker compose run --rm dakosys sync-collections
 
 ## Scheduler Configuration
 
-Each service has its own schedule block under `scheduler:` in `config.yaml`.
+Each service has its own schedule block under `scheduler:` in `config.yaml`. The **Settings → Schedules** page edits these blocks for you, and the running scheduler picks up schedule or enable changes within a minute, with no restart needed.
 
 ```yaml
 scheduler:
@@ -283,6 +362,7 @@ services:
       provider: text_file          # text_file | trakt
       text_file_path: ''           # optional, where DAKOSYS writes the file
       kometa_text_file_path: ''    # optional, how Kometa refers to that file
+      kometa_poster_path: ''       # optional, the file_poster value in the collection YAML
 ```
 
 > **Upgrading from 2.2.x:** this setting is new, so an install without it takes the `text_file`
@@ -299,12 +379,13 @@ Switching `provider` regenerates the per-library `*-next-airing.yml` files. The 
 
 ### Paths
 
-DAKOSYS and Kometa often see the same directory at different paths — DAKOSYS may write to `/kometa/config/collections` while Kometa itself sees `/config/collections`, or runs from its own install directory. Two settings cover this:
+DAKOSYS and Kometa often see the same directory at different paths — DAKOSYS may write to `/kometa/config/collections` while Kometa itself sees `/config/collections`, or runs from its own install directory. Three settings cover this:
 
 - `text_file_path` — where DAKOSYS **writes** the file. Defaults to `<collections_dir>/next-airing.txt`.
-- `kometa_text_file_path` — what gets written into the collection YAML for Kometa to **read**. Defaults to `config/<collections dir name>/next-airing.txt`, matching the relative style already used for `file_poster`.
+- `kometa_text_file_path` — what gets written into the collection YAML for Kometa to **read**. Defaults to `config/<collections dir name>/next-airing.txt`.
+- `kometa_poster_path` — the poster written into each YAML as `file_poster`. Defaults to `config/assets/Next Airing/poster.jpg`, where DAKOSYS puts the bundled poster during setup. Changing it is applied to existing `*-next-airing.yml` files on the next run.
 
-The relative default works for both Docker installs (where `config/…` resolves under the mounted config volume) and native installs run from the Kometa directory. Override `kometa_text_file_path` only if your Kometa resolves paths differently.
+The relative defaults work for both Docker installs (where `config/…` resolves under the mounted config volume) and native installs run from the Kometa directory. Override them only if your Kometa resolves paths differently.
 
 ---
 
@@ -387,7 +468,7 @@ notifications:
     webhook_url: "https://discord.com/api/webhooks/..."
 ```
 
-Test notifications:
+You can also set the webhook and send a test message from **Settings → Notifications** in the dashboard. Test notifications from the CLI:
 ```
 docker compose run --rm dakosys test-notification
 ```
